@@ -945,9 +945,22 @@ h1 {
 }
 .search-wrap { position:relative; min-width:0 }
 #playerSuggestions { position:absolute; z-index:5; width:100%; max-height:14rem; overflow:auto; background:var(--surface) }
-#playerSuggestions button { display:block; width:100%; text-align:left; padding:10px }
-.photo-tools, #manualForm { padding:10px; display:grid; gap:8px }
-.photo-tools label, #manualForm label { display:grid; gap:4px }
+#playerSuggestions:not(:empty) { border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow) }
+#playerSuggestions button { display:block; width:100%; text-align:left; padding:10px 14px; color:var(--text); background:var(--surface-2); border-radius:0 }
+#playerSuggestions button:hover, #playerSuggestions button:focus-visible { background:var(--accent); color:var(--bg) }
+#cropDialog { width:min(92vw,380px); max-height:92dvh; overflow:auto; border:1px solid var(--line); border-radius:20px; padding:20px; background:var(--surface); color:var(--text); text-align:center }
+#cropDialog::backdrop { background:#000b }
+#cropDialog h2 { margin:0 0 16px }
+#cropCanvas { display:block; width:min(100%,240px,38vh); height:auto; margin:auto; border-radius:50%; outline:2px solid var(--accent); background:var(--surface-2); touch-action:none; cursor:grab }
+#cropCanvas:active { cursor:grabbing }
+#cropHint { font-size:.9rem }
+.crop-actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:10px }
+.crop-actions button { background:var(--surface-2); color:var(--text); padding:0 14px }
+#cropSave { background:var(--accent); color:var(--bg) }
+#cropDelete { color:var(--red) }
+#cropSave:disabled { opacity:.45 }
+#manualForm { padding:10px; display:grid; gap:8px }
+#manualForm label { display:grid; gap:4px }
 #statsView details { padding:12px; background:var(--surface); border-radius:12px; margin-bottom:12px }
 </style>
 </head>
@@ -1073,6 +1086,13 @@ h1 {
       </div>
     </div>
   </section>
+  <dialog id="cropDialog" aria-labelledby="cropTitle">
+    <h2 id="cropTitle">Játékoskép</h2>
+    <canvas id="cropCanvas" width="320" height="320" tabindex="0" aria-label="Képkivágás. Nyilakkal mozgatható, plusz és mínusz billentyűkkel nagyítható."></canvas>
+    <p id="cropHint" role="status"></p>
+    <div class="crop-actions"><button id="cropPick"></button><button id="cropDelete">Kép törlése</button></div>
+    <div class="crop-actions"><button id="cropCancel">Mégse</button><button id="cropSave">Mentés</button></div>
+  </dialog>
   <input id="photoInput" type="file" accept="image/*" hidden>
   <input id="importInput" type="file" accept=".json,application/json" hidden>
 </div>
@@ -1195,7 +1215,7 @@ function normalizePlayer(player, index){
     rebuys:           Math.max(0, Number(player.rebuys) || 0),
     out:              Boolean(player.out),
     eliminatedOrder:  Math.max(0, Number(player.eliminatedOrder) || 0),
-    zoom: photoZoom(player.zoom),
+    ...photoFraming(player),
     photo:            player.photo || "",
     color:            player.color || COLORS[index % COLORS.length]
   };
@@ -1358,43 +1378,149 @@ function deletePlayer(id){
   });
 }
 
-function photoZoom(value){ return Math.min(3, Math.max(1, Number(value) || 1)); }
-function choosePhoto(id){
-  const player = players.find(x => x.id === id);
-  if(!player) return;
-  photoPlayerId = id;
-  document.getElementById("photoInput").click();
+const cropDialog = document.getElementById("cropDialog");
+const cropCanvas = document.getElementById("cropCanvas");
+const cropHint = document.getElementById("cropHint");
+const cropSave = document.getElementById("cropSave");
+const cropPick = document.getElementById("cropPick");
+const cropDelete = document.getElementById("cropDelete");
+const pointers = new Map();
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+function photoZoom(value){ return clamp(Number(value) || 1, 1, 6); }
+function fraction(value){ return Number.isFinite(value) ? clamp(value, 0, 1) : .5; }
+function photoFraming(p){ return {zoom: photoZoom(p.zoom), cropX: fraction(p.cropX), cropY: fraction(p.cropY)}; }
+function cropAnchor(p){ return fraction(p.cropX)*100 + "% " + fraction(p.cropY)*100 + "%"; }
+
+let draft = null;
+let cropRequest = 0;
+function paintCrop(){
+  const ctx = cropCanvas.getContext("2d");
+  const size = cropCanvas.width;
+  ctx.clearRect(0, 0, size, size);
+  if(!draft.image){
+    ctx.fillStyle = "#ffb000";
+    ctx.font = "bold 92px Arial";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(initials(draft.name), size/2, size/2);
+    return;
+  }
+  const {image, cropX, cropY, zoom} = draft;
+  const side = Math.min(image.width, image.height) / zoom;
+  ctx.drawImage(image, (image.width-side)*cropX, (image.height-side)*cropY, side, side, 0, 0, size, size);
 }
 
-function savePhoto(file){
-  if(!file || !photoPlayerId) return;
-  const targetId = photoPlayerId;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const image = new Image();
-    image.onload = () => {
-      const size = 240;
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d");
-      const sourceSize = Math.min(image.width, image.height);
-      const sourceX = (image.width - sourceSize) / 2;
-      const sourceY = (image.height - sourceSize) / 2;
-      canvas.width = size;
-      canvas.height = size;
-      context.drawImage(image, sourceX, sourceY, sourceSize, sourceSize, 0, 0, size, size);
-      const player = players.find(x => x.id === targetId);
-      if(player){
-        player.zoom = 1;
-        player.photo = canvas.toDataURL("image/jpeg", .82);
-        save();
-      }
-      photoPlayerId = null;
-      document.getElementById("photoInput").value = "";
-    };
-    image.src = String(reader.result || "");
-  };
-  reader.readAsDataURL(file);
+function choosePhoto(id){
+  const player = players.find(p => p.id === id);
+  if(!player) return;
+  photoPlayerId = id;
+  draft = {name:player.name, src:player.photo, image:null, ...photoFraming(player)};
+  pointers.clear();
+  cropSave.disabled = true;
+  cropDelete.hidden = !player.photo;
+  cropPick.textContent = player.photo ? "Képcsere" : "Kép választása";
+  cropHint.textContent = player.photo ? "Kép betöltése…" : "Válassz képet a kivágáshoz.";
+  paintCrop();
+  cropDialog.showModal();
+  if(player.photo) loadCropImage(player.photo, false);
 }
+
+async function loadCropImage(url, replacement){
+  const request = ++cropRequest;
+  cropSave.disabled = true;
+  try {
+    let image = new Image();
+    image.src = url;
+    await image.decode();
+    let src = url;
+    if(replacement){
+      const buffer = document.createElement("canvas");
+      const scale = Math.min(1, 960 / Math.max(image.width, image.height));
+      buffer.width = Math.max(1, Math.round(image.width * scale));
+      buffer.height = Math.max(1, Math.round(image.height * scale));
+      buffer.getContext("2d").drawImage(image, 0, 0, buffer.width, buffer.height);
+      src = buffer.toDataURL("image/jpeg", .82);
+      image = buffer;
+    }
+    if(request !== cropRequest || !cropDialog.open) return;
+    if(replacement) Object.assign(draft, photoFraming({}));
+    Object.assign(draft, {image, src});
+    cropHint.textContent = "Húzd a képet a körben. Két ujjal vagy egérgörgővel nagyíthatsz.";
+    cropPick.textContent = "Képcsere";
+    cropSave.disabled = false;
+    paintCrop();
+  } catch {
+    if(request === cropRequest && cropDialog.open){
+      cropHint.textContent = "A kép nem olvasható. Válassz másikat.";
+      cropSave.disabled = !draft.image;
+    }
+  } finally {
+    if(replacement) URL.revokeObjectURL(url);
+  }
+}
+
+function moveCrop(from, to, factor){
+  if(!draft?.image) return;
+  const {image, zoom, cropX, cropY} = draft;
+  const side = Math.min(image.width, image.height) / zoom;
+  const nextZoom = photoZoom(zoom * factor);
+  const nextSide = Math.min(image.width, image.height) / nextZoom;
+  function anchor(extent, current, before, after){
+    if(extent <= nextSide) return .5;
+    return fraction(((extent-side)*current + before*side - after*nextSide) / (extent-nextSide));
+  }
+  draft.cropX = anchor(image.width, cropX, from.x, to.x);
+  draft.cropY = anchor(image.height, cropY, from.y, to.y);
+  draft.zoom = nextZoom;
+  paintCrop();
+}
+function point(event){
+  const rect = cropCanvas.getBoundingClientRect();
+  return {x:(event.clientX-rect.left)/rect.width, y:(event.clientY-rect.top)/rect.height};
+}
+function gesture(){
+  const [a,b] = pointers.values();
+  if(!b) return {center:a, span:0};
+  return {center:{x:(a.x+b.x)/2, y:(a.y+b.y)/2}, span:Math.hypot(a.x-b.x, a.y-b.y)};
+}
+cropCanvas.onpointerdown = event => {
+  if(!draft.image || pointers.size >= 2 || event.button !== 0) return;
+  cropCanvas.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, point(event));
+};
+cropCanvas.onpointermove = event => {
+  if(!pointers.has(event.pointerId)) return;
+  const before = gesture();
+  pointers.set(event.pointerId, point(event));
+  const after = gesture();
+  moveCrop(before.center, after.center, before.span && after.span ? after.span/before.span : 1);
+};
+cropCanvas.onlostpointercapture = cropCanvas.onpointerup = cropCanvas.onpointercancel = event => pointers.delete(event.pointerId);
+cropCanvas.addEventListener("wheel", event => {
+  event.preventDefault();
+  const pos = point(event);
+  moveCrop(pos, pos, Math.exp(-clamp(event.deltaY,-200,200)*.003));
+}, {passive:false});
+cropCanvas.onkeydown = event => {
+  const movement = {ArrowLeft:[-.04,0], ArrowRight:[.04,0], ArrowUp:[0,-.04], ArrowDown:[0,.04], "+":[0,0], "=":[0,0], "-":[0,0]}[event.key];
+  if(!Array.isArray(movement)) return;
+  event.preventDefault();
+  moveCrop({x:.5,y:.5}, {x:.5+movement[0],y:.5+movement[1]}, event.key === "-" ? 1/1.1 : movement.every(n=>n===0) ? 1.1 : 1);
+};
+cropPick.onclick = () => document.getElementById("photoInput").click();
+document.getElementById("cropCancel").onclick = () => cropDialog.close();
+function commitPhoto(remove){
+  const player = players.find(p => p.id === photoPlayerId);
+  if(player){
+    player.photo = remove ? "" : draft.src;
+    Object.assign(player, photoFraming(remove ? {} : draft));
+    save();
+  }
+  cropDialog.close();
+}
+cropSave.onclick = () => commitPhoto(false);
+cropDelete.onclick = () => commitPhoto(true);
+cropDialog.onclose = () => { cropRequest++; pointers.clear(); draft = null; };
 
 function playerTotal(player){
   return player.buyins * BUYIN + player.rebuys * BUYIN;
@@ -1537,7 +1663,7 @@ function render(){
     div.innerHTML = `
       <div class="player-head">
         <button class="avatar" style="background:${player.color || COLORS[index % COLORS.length]}" data-action="choose-photo" data-id="${player.id}" aria-label="${escapeHtml(player.name)} kép választása">
-          ${player.photo ? `<img style="transform:scale(${photoZoom(player.zoom)})" src="${escapeHtml(player.photo)}" alt="">` : escapeHtml(initials(player.name))}
+          ${player.photo ? `<img style="object-position:${cropAnchor(player)};transform-origin:${cropAnchor(player)};transform:scale(${photoZoom(player.zoom)})" src="${escapeHtml(player.photo)}" alt="">` : escapeHtml(initials(player.name))}
         </button>
         <div>
           <div class="player-name">${escapeHtml(player.name)}</div>
@@ -1546,11 +1672,6 @@ function render(){
         <div class="seat">${player.buyins > 0 ? place : "−"}</div>
       </div>
 
-      ${player.photo ? `<details><summary>Kép beállításai</summary><div class="photo-tools">
-        <label>Nagyítás<input type="range" class="photo-zoom" data-id="${player.id}" min="1" max="3" step=".05" value="${photoZoom(player.zoom)}"></label>
-        <button data-action="choose-photo" data-id="${player.id}">Képcsere</button>
-        <button data-action="remove-photo" data-id="${player.id}">Kép eltávolítása</button>
-      </div></details>` : ""}
       <div class="paid-row">
         <button class="pill buyin ${player.buyins > 0 ? "active" : ""}" data-action="toggle-buyin" data-id="${player.id}">
           ${player.buyins > 0 ? "Buy-in aktív" : "+ Buy-in"}
@@ -2306,7 +2427,7 @@ document.getElementById("importInput").addEventListener("change", event => {
             rebuys: Math.max(0, Number(player.rebuys) || 0),
             out: Boolean(player.out),
             eliminatedOrder: Math.max(0, Number(player.eliminatedOrder) || 0),
-            zoom: photoZoom(player.zoom),
+            ...photoFraming(player),
             photo: player.photo || "",
             color: player.color || COLORS[index % COLORS.length]
           }));
@@ -2329,16 +2450,6 @@ document.getElementById("importInput").addEventListener("change", event => {
   reader.readAsText(file);
 });
 
-document.addEventListener("input", event => {
-  if(event.target.matches(".photo-zoom")){
-    event.target.closest("article").querySelector(".avatar img").style.transform = "scale(" + photoZoom(event.target.value) + ")";
-  }
-});
-document.addEventListener("change", event => {
-  if(!event.target.matches(".photo-zoom")) return;
-  const player = players.find(p => p.id === Number(event.target.dataset.id));
-  if(player){ player.zoom = photoZoom(event.target.value); sbSet("players", players); }
-});
 document.getElementById("manualForm").onsubmit = event => {
   event.preventDefault();
   const input = document.getElementById("manualName");
@@ -2354,10 +2465,6 @@ document.getElementById("manualForm").onsubmit = event => {
   event.target.closest("details").open = false;
 };
 function handleAction(action, id){
-  if(action === "remove-photo"){
-    const player = players.find(p => p.id === id);
-    if(player){ player.photo = ""; player.zoom = 1; save(); }
-  }
   if(action === "show-current") showView("current");
   if(action === "show-history") showView("history");
   if(action === "show-stats") showView("stats");
@@ -2399,7 +2506,9 @@ document.getElementById("name").addEventListener("keydown", event => {
 
 document.getElementById("gameName").addEventListener("input", saveGameName);
 document.getElementById("photoInput").addEventListener("change", event => {
-  savePhoto(event.target.files[0]);
+  const file = event.target.files[0];
+  if(file) loadCropImage(URL.createObjectURL(file), true);
+  event.target.value = "";
 });
 
 const editHistoryModalEl = document.getElementById("editHistoryModal");
