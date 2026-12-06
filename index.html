@@ -943,6 +943,12 @@ h1 {
     padding-right: 10px;
   }
 }
+.search-wrap { position:relative; min-width:0 }
+#playerSuggestions { position:absolute; z-index:5; width:100%; max-height:14rem; overflow:auto; background:var(--surface) }
+#playerSuggestions button { display:block; width:100%; text-align:left; padding:10px }
+.photo-tools, #manualForm { padding:10px; display:grid; gap:8px }
+.photo-tools label, #manualForm label { display:grid; gap:4px }
+#statsView details { padding:12px; background:var(--surface); border-radius:12px; margin-bottom:12px }
 </style>
 </head>
 
@@ -990,8 +996,7 @@ h1 {
     </section>
 
     <section class="toolbar">
-      <input id="name" placeholder="Játékos" list="playerSuggestions" autocomplete="off">
-      <datalist id="playerSuggestions"></datalist>
+      <div class="search-wrap"><input id="name" placeholder="Játékos keresése vagy új név" autocomplete="off" aria-label="Játékos neve"><div id="playerSuggestions"></div></div>
       <button class="add-btn" data-action="add-player" aria-label="Játékos hozzáadása">+</button>
     </section>
 
@@ -1025,6 +1030,12 @@ h1 {
   </main>
 
   <main class="history-view" id="statsView">
+    <details><summary>Egyéni eredmény pótlása</summary><form id="manualForm">
+      <label>Parti dátuma<input type="date" id="manualDate" required></label>
+      <label>Nyertes neve<input id="manualName" list="knownNames" required></label><datalist id="knownNames"></datalist>
+      <label>Nettó nyereség a befizetések levonása után (lej)<input id="manualProfit" type="number" min=".01" step=".01" required></label>
+      <button class="primary">Eredmény mentése</button>
+    </form></details>
     <div class="stats-filter-bar" id="statsFilterBar">
       <span class="stats-filter-info" id="statsFilterInfo">Szűrés: <strong>min. 3 parti</strong></span>
       <button class="stats-filter-btn" id="toggleStatsFilterBtn" data-action="toggle-stats-filter">Mindenki mutatása</button>
@@ -1184,6 +1195,7 @@ function normalizePlayer(player, index){
     rebuys:           Math.max(0, Number(player.rebuys) || 0),
     out:              Boolean(player.out),
     eliminatedOrder:  Math.max(0, Number(player.eliminatedOrder) || 0),
+    zoom: photoZoom(player.zoom),
     photo:            player.photo || "",
     color:            player.color || COLORS[index % COLORS.length]
   };
@@ -1218,7 +1230,8 @@ function showLoader(on){
 
 function addPlayer(){
   const input = document.getElementById("name");
-  const name = input.value.trim();
+  const typed = input.value.trim();
+  const name = knownNames().find(n => n.toLowerCase() === typed.toLowerCase()) || typed;
   if(!name) return;
 
   const existing = players.find(p => p.name.trim().toLowerCase() === name.toLowerCase());
@@ -1232,6 +1245,7 @@ function addPlayer(){
     } else {
       showAlert(existing.name + " már hozzá van adva az aktuális partihoz!");
       input.value = "";
+      updatePlayerDatalist();
       return;
     }
   } else {
@@ -1344,6 +1358,7 @@ function deletePlayer(id){
   });
 }
 
+function photoZoom(value){ return Math.min(3, Math.max(1, Number(value) || 1)); }
 function choosePhoto(id){
   const player = players.find(x => x.id === id);
   if(!player) return;
@@ -1353,6 +1368,7 @@ function choosePhoto(id){
 
 function savePhoto(file){
   if(!file || !photoPlayerId) return;
+  const targetId = photoPlayerId;
   const reader = new FileReader();
   reader.onload = () => {
     const image = new Image();
@@ -1366,8 +1382,9 @@ function savePhoto(file){
       canvas.width = size;
       canvas.height = size;
       context.drawImage(image, sourceX, sourceY, sourceSize, sourceSize, 0, 0, size, size);
-      const player = players.find(x => x.id === photoPlayerId);
+      const player = players.find(x => x.id === targetId);
       if(player){
+        player.zoom = 1;
         player.photo = canvas.toDataURL("image/jpeg", .82);
         save();
       }
@@ -1464,17 +1481,31 @@ function escapeHtml(value){
     .replace(/'/g, "&#039;");
 }
 
-function updatePlayerDatalist(){
-  const dl = document.getElementById("playerSuggestions");
-  if(!dl) return;
-  const available = [...players]
-    .filter(p => p.buyins < 1)
-    .sort((a, b) => {
-      const diff = playerHistoryGameCount(b.name) - playerHistoryGameCount(a.name);
-      return diff !== 0 ? diff : a.name.localeCompare(b.name, "hu");
-    });
-  dl.innerHTML = available.map(p => `<option value="${escapeHtml(p.name)}">`).join("");
+function knownNames(){
+  return [...new Set([...players.map(p => p.name), ...history.flatMap(g => g.players.map(p => p.name))])];
 }
+const searchInput = document.getElementById("name");
+const suggestions = document.getElementById("playerSuggestions");
+function updatePlayerDatalist(){
+  suggestions.replaceChildren();
+  const prefix = searchInput.value.trim().toLowerCase();
+  if(!prefix || !searchInput.parentElement.contains(document.activeElement)) return;
+  const excluded = new Set(players.filter(p => p.buyins > 0).map(p => p.name.toLowerCase()));
+  for(const name of knownNames().sort((a,b) => a.localeCompare(b,"hu"))){
+    const key = name.toLowerCase();
+    if(excluded.has(key) || !key.startsWith(prefix)) continue;
+    excluded.add(key);
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.onclick = () => { searchInput.value = name; addPlayer(); };
+    suggestions.appendChild(button);
+  }
+}
+searchInput.addEventListener("input", updatePlayerDatalist);
+searchInput.addEventListener("focus", updatePlayerDatalist);
+searchInput.parentElement.addEventListener("focusout", event => {
+  if(!searchInput.parentElement.contains(event.relatedTarget)) suggestions.replaceChildren();
+});
 
 function render(){
   const list = document.getElementById("list");
@@ -1506,7 +1537,7 @@ function render(){
     div.innerHTML = `
       <div class="player-head">
         <button class="avatar" style="background:${player.color || COLORS[index % COLORS.length]}" data-action="choose-photo" data-id="${player.id}" aria-label="${escapeHtml(player.name)} kép választása">
-          ${player.photo ? `<img src="${escapeHtml(player.photo)}" alt="">` : escapeHtml(initials(player.name))}
+          ${player.photo ? `<img style="transform:scale(${photoZoom(player.zoom)})" src="${escapeHtml(player.photo)}" alt="">` : escapeHtml(initials(player.name))}
         </button>
         <div>
           <div class="player-name">${escapeHtml(player.name)}</div>
@@ -1515,6 +1546,11 @@ function render(){
         <div class="seat">${player.buyins > 0 ? place : "−"}</div>
       </div>
 
+      ${player.photo ? `<details><summary>Kép beállításai</summary><div class="photo-tools">
+        <label>Nagyítás<input type="range" class="photo-zoom" data-id="${player.id}" min="1" max="3" step=".05" value="${photoZoom(player.zoom)}"></label>
+        <button data-action="choose-photo" data-id="${player.id}">Képcsere</button>
+        <button data-action="remove-photo" data-id="${player.id}">Kép eltávolítása</button>
+      </div></details>` : ""}
       <div class="paid-row">
         <button class="pill buyin ${player.buyins > 0 ? "active" : ""}" data-action="toggle-buyin" data-id="${player.id}">
           ${player.buyins > 0 ? "Buy-in aktív" : "+ Buy-in"}
@@ -1975,6 +2011,16 @@ function renderHistory(){
   empty.classList.toggle("hidden", history.length > 0);
 
   history.forEach(game => {
+    if(game.manual){
+      const player = game.players[0];
+      const card = document.createElement("article");
+      card.className = "history-card";
+      card.innerHTML = `<strong>Egyéni eredmény · ${escapeHtml(player.name)}</strong>
+        <p>${escapeHtml(game.date)} · Nettó nyereség: ${signedMoney(player.profit)}</p>
+        <button class="danger" data-action="delete-history" data-id="${Number(game.id)}">Eredmény törlése</button>`;
+      list.appendChild(card);
+      return;
+    }
     const winners = gameWinners(game);
     const rankedPlayers = [...game.players].sort((a, b) => {
       const aPlace = a.placement || 999;
@@ -2017,7 +2063,7 @@ function renderHistory(){
 }
 
 function buildStats(){
-  const stats = {};
+  const stats = Object.create(null);
   history.forEach(game => {
     game.players.forEach(player => {
       if(!stats[player.name]){
@@ -2057,6 +2103,7 @@ function renderStats(){
   const empty = document.getElementById("emptyStats");
   const filterInfo = document.getElementById("statsFilterInfo");
   const filterBtn = document.getElementById("toggleStatsFilterBtn");
+  document.getElementById("knownNames").innerHTML = knownNames().map(n => `<option value="${escapeHtml(n)}"></option>`).join("");
   const allStats = buildStats();
 
   const minGames = 3;
@@ -2259,6 +2306,7 @@ document.getElementById("importInput").addEventListener("change", event => {
             rebuys: Math.max(0, Number(player.rebuys) || 0),
             out: Boolean(player.out),
             eliminatedOrder: Math.max(0, Number(player.eliminatedOrder) || 0),
+            zoom: photoZoom(player.zoom),
             photo: player.photo || "",
             color: player.color || COLORS[index % COLORS.length]
           }));
@@ -2281,7 +2329,35 @@ document.getElementById("importInput").addEventListener("change", event => {
   reader.readAsText(file);
 });
 
+document.addEventListener("input", event => {
+  if(event.target.matches(".photo-zoom")){
+    event.target.closest("article").querySelector(".avatar img").style.transform = "scale(" + photoZoom(event.target.value) + ")";
+  }
+});
+document.addEventListener("change", event => {
+  if(!event.target.matches(".photo-zoom")) return;
+  const player = players.find(p => p.id === Number(event.target.dataset.id));
+  if(player){ player.zoom = photoZoom(event.target.value); sbSet("players", players); }
+});
+document.getElementById("manualForm").onsubmit = event => {
+  event.preventDefault();
+  const input = document.getElementById("manualName");
+  const typed = input.value.trim();
+  if(!typed){ input.focus(); return; }
+  const name = knownNames().find(n => n.toLowerCase() === typed.toLowerCase()) || typed;
+  const profit = document.getElementById("manualProfit").valueAsNumber;
+  history = [{id:Date.now(), manual:true, date:document.getElementById("manualDate").value,
+    players:[{name, profit, winner:true}]}, ...history];
+  showAllStats = true;
+  saveHistory();
+  event.target.reset();
+  event.target.closest("details").open = false;
+};
 function handleAction(action, id){
+  if(action === "remove-photo"){
+    const player = players.find(p => p.id === id);
+    if(player){ player.photo = ""; player.zoom = 1; save(); }
+  }
   if(action === "show-current") showView("current");
   if(action === "show-history") showView("history");
   if(action === "show-stats") showView("stats");
