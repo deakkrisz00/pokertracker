@@ -1624,7 +1624,35 @@ function updatePlayerDatalist(){
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = name;
-    button.onclick = () => { searchInput.value = name; addPlayer(); };
+    let press = null;
+    let selected = false;
+    let dragged = false;
+    const select = () => {
+      if(selected) return;
+      selected = true;
+      searchInput.value = name;
+      addPlayer();
+    };
+    button.onpointerdown = event => {
+      if(!event.isPrimary || event.button !== 0) return;
+      // Keep the keyboard and viewport steady until the tap is handled.
+      event.preventDefault();
+      press = {id:event.pointerId, x:event.clientX, y:event.clientY};
+      dragged = false;
+    };
+    button.onpointermove = event => {
+      if(press?.id !== event.pointerId) return;
+      if(Math.hypot(event.clientX-press.x, event.clientY-press.y) > 10) dragged = true;
+    };
+    button.onpointerup = event => {
+      if(press?.id !== event.pointerId) return;
+      const tapped = !dragged && Math.hypot(event.clientX-press.x, event.clientY-press.y) <= 10;
+      press = null;
+      if(tapped) select();
+    };
+    button.onpointercancel = () => { press = null; dragged = true; };
+    // Click also supports keyboard and assistive-technology activation.
+    button.onclick = event => { if(event.detail === 0 || !dragged) select(); };
     suggestions.appendChild(button);
   }
 }
