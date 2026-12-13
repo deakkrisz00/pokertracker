@@ -1622,6 +1622,7 @@ function updatePlayerDatalist(){
     if(excluded.has(key) || !key.startsWith(prefix)) continue;
     excluded.add(key);
     const button = document.createElement("button");
+    button.type = "button";
     button.textContent = name;
     button.onclick = () => { searchInput.value = name; addPlayer(); };
     suggestions.appendChild(button);
@@ -1629,8 +1630,16 @@ function updatePlayerDatalist(){
 }
 searchInput.addEventListener("input", updatePlayerDatalist);
 searchInput.addEventListener("focus", updatePlayerDatalist);
-searchInput.parentElement.addEventListener("focusout", event => {
-  if(!searchInput.parentElement.contains(event.relatedTarget)) suggestions.replaceChildren();
+// Some touch browsers blur the input before dispatching the result's click.
+// Close on an actual outside interaction so the result survives until selection.
+document.addEventListener("pointerdown", event => {
+  if(!searchInput.parentElement.contains(event.target)) suggestions.replaceChildren();
+});
+document.addEventListener("focusin", event => {
+  if(!searchInput.parentElement.contains(event.target)) suggestions.replaceChildren();
+});
+searchInput.parentElement.addEventListener("keydown", event => {
+  if(event.key === "Escape") suggestions.replaceChildren();
 });
 
 function render(){
